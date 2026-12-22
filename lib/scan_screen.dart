@@ -24,6 +24,7 @@ class _ScanScreenState extends State<ScanScreen> {
   // Stav časovača a fotenia
   Timer? _timer;
   bool _isScanning = false;
+  bool _isTakingPhoto = false; // Zámok proti dvojitému foteniu
   int _secondsLeft = 0;
   int _photosTaken = 0;
   int _targetPhotos = 5;
@@ -65,30 +66,43 @@ class _ScanScreenState extends State<ScanScreen> {
     if (_intervalSeconds < 1) _intervalSeconds = 1;
     if (_targetPhotos < 1) _targetPhotos = 1;
 
+    _timer?.cancel();
     setState(() {
       _isScanning = true;
+      _isTakingPhoto = false;
       _photosTaken = 0;
       _secondsLeft = _intervalSeconds;
     });
 
     // Odpočítavanie po 1 sekunde
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) async {
+      // Ak sa práve fotí/ukladá, tento tik preskočíme
+      if (_isTakingPhoto) return;
+
       if (_secondsLeft > 1) {
         setState(() {
           _secondsLeft--;
         });
       } else {
-        // Čas vypršal -> odfotí a uloží snímku
-        await _takeAndSavePhoto(herbName, _photosTaken + 1);
+        _isTakingPhoto = true;
+        final currentPhotoIndex = _photosTaken + 1;
 
-        if (_photosTaken + 1 >= _targetPhotos) {
-          // Všetky fotky pre tento pohľad sú hotové
+        await _takeAndSavePhoto(herbName, currentPhotoIndex);
+
+        if (!mounted || !_isScanning) {
+          _isTakingPhoto = false;
+          return;
+        }
+
+        if (currentPhotoIndex >= _targetPhotos) {
+          _isTakingPhoto = false;
           _stopScanning(completed: true);
         } else {
           setState(() {
-            _photosTaken++;
+            _photosTaken = currentPhotoIndex;
             _secondsLeft = _intervalSeconds;
           });
+          _isTakingPhoto = false;
         }
       }
     });
@@ -97,6 +111,7 @@ class _ScanScreenState extends State<ScanScreen> {
   // Uloženie fotky ako Herbar/Bylina1/POH1_1.jpg
   Future<void> _takeAndSavePhoto(String herbName, int index) async {
     if (_controller == null || !_controller!.value.isInitialized) return;
+    if (_controller!.value.isTakingPicture) return;
 
     try {
       final XFile rawPhoto = await _controller!.takePicture();
@@ -118,6 +133,7 @@ class _ScanScreenState extends State<ScanScreen> {
   // Zastavenie / Cancel skenovania
   void _stopScanning({bool completed = false}) {
     _timer?.cancel();
+    _isTakingPhoto = false;
     setState(() {
       _isScanning = false;
       if (completed) {
@@ -176,7 +192,7 @@ class _ScanScreenState extends State<ScanScreen> {
                       color: Colors.black45,
                       alignment: Alignment.center,
                       child: Text(
-                        '$_secondsLeft',
+                        _isTakingPhoto ? '📸' : '$_secondsLeft',
                         style: const TextStyle(
                           fontSize: 68,
                           fontWeight: FontWeight.bold,
