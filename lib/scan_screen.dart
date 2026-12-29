@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class ScanScreen extends StatefulWidget {
   const ScanScreen({super.key});
@@ -15,19 +16,23 @@ class _ScanScreenState extends State<ScanScreen> {
   CameraController? _controller;
   bool _isCameraReady = false;
 
-  // Nastavenia podľa tabule
+  // Nastavenia
   final TextEditingController _herbNameController = TextEditingController(text: 'Bylina1');
   final TextEditingController _intervalController = TextEditingController(text: '10');
   final TextEditingController _countController = TextEditingController(text: '5');
   String _selectedView = 'POH1';
+
+  // Zoznam existujúcich priečinkov bylín
+  List<String> _existingHerbs = [];
 
   // Stav časovača a fotenia
   Timer? _timer;
   bool _isScanning = false;
   bool _isTakingPhoto = false; // Zámok proti dvojitému foteniu
   int _secondsLeft = 0;
-  int _photosTaken = 0;
-  int _targetPhotos = 5;
+  int _photosTakenInSession = 0;
+  int _targetPhotosInSession = 5;
+  int _startIndexForSession = 1;
   int _intervalSeconds = 10;
 
   // Zoznam odfotených fotiek pre aktuálnu bylinu a pohľad
@@ -37,6 +42,7 @@ class _ScanScreenState extends State<ScanScreen> {
   void initState() {
     super.initState();
     _initCamera();
+    _loadExistingHerbs();
     _loadPhotos();
   }
 
@@ -61,6 +67,45 @@ class _ScanScreenState extends State<ScanScreen> {
     return _herbNameController.text.trim().isEmpty
         ? 'Bylina1'
         : _herbNameController.text.trim();
+  }
+
+  String _getViewLabel(String code) {
+    switch (code) {
+      case 'POH1':
+        return 'Pohľad 1 (z boku)';
+      case 'POH2':
+        return 'Pohľad zo spodu';
+      case 'POH3':
+        return 'Pohľad 3 (zvrchu)';
+      default:
+        return code;
+    }
+  }
+
+  // Načítanie všetkých existujúcich priečinkov bylín z Herbar/
+  Future<void> _loadExistingHerbs() async {
+    final appDir = await getApplicationDocumentsDirectory();
+    final herbarDir = Directory('${appDir.path}/Herbar');
+
+    if (!await herbarDir.exists()) {
+      if (!mounted) return;
+      setState(() {
+        _existingHerbs = [];
+      });
+      return;
+    }
+
+    final dirs = herbarDir
+        .listSync()
+        .whereType<Directory>()
+        .map((d) => d.path.split('/').last)
+        .toList()
+      ..sort();
+
+    if (!mounted) return;
+    setState(() {
+      _existingHerbs = dirs;
+    });
   }
 
   // Načítanie existujúcich fotiek z priečinka Herbar/<Bylina>/<POH>/
@@ -96,28 +141,77 @@ class _ScanScreenState extends State<ScanScreen> {
     });
   }
 
-  // Spustenie automatického skenovania v intervale
-  void _startScanning() {
+  // Zistenie ďalšieho voľného čísla fotky (append, nie prepisovanie)
+  Future<int> _getNextPhotoIndex(String herbName) async {
+    final appDir = await getApplicationDocumentsDirectory();
+    final viewDir = Directory('${appDir.path}/Herbar/$herbName/$_selectedView');
+
+    if (!await viewDir.exists()) return 1;
+
+    final files = viewDir
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.toLowerCase().endsWith('.jpg'));
+
+    int maxIndex = 0;
+    for (final file in files) {
+      final fileName = file.path.split('/').last;
+      final numberPart = fileName.split('_').last.replaceAll('.jpg', '');
+      final parsed = int.tryParse(numberPart) ?? 0;
+      if (parsed > maxIndex) {
+        maxIndex = parsed;
+      }
+    }
+    return maxIndex + 1;
+  }
+
+  // Otvorenie aplikácie Files (Súbory) na iOS priamo v priečinku byliny
+  Future<void> _openInFilesApp() async {
+    final herbName = _getCurrentHerbName();
+    final appDir = await getApplicationDocumentsDirectory();
+    final targetDir = Directory('${appDir.path}/Herbar/$herbName/$_selectedView');
+
+    if (!await targetDir.exists()) {
+      await targetDir.create(recursive: true);
+    }
+
+    final uri = Uri.parse('shareddocuments://${Uri.encodeFull(targetDir.path)}');
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Nepodarilo sa otvoriť aplikáciu Súbory (Files).'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  // Spustenie automatického skenovania v intervale (pridáva fotky za existujúce)
+  Future<void> _startScanning() async {
     if (!_isCameraReady || _isScanning) return;
 
     final herbName = _getCurrentHerbName();
     _intervalSeconds = int.tryParse(_intervalController.text) ?? 10;
-    _targetPhotos = int.tryParse(_countController.text) ?? 5;
+    _targetPhotosInSession = int.tryParse(_countController.text) ?? 5;
 
     if (_intervalSeconds < 1) _intervalSeconds = 1;
-    if (_targetPhotos < 1) _targetPhotos = 1;
+    if (_targetPhotosInSession < 1) _targetPhotosInSession = 1;
+
+    _startIndexForSession = await _getNextPhotoIndex(herbName);
 
     _timer?.cancel();
+    if (!mounted) return;
     setState(() {
       _isScanning = true;
       _isTakingPhoto = false;
-      _photosTaken = 0;
+      _photosTakenInSession = 0;
       _secondsLeft = _intervalSeconds;
     });
 
     // Odpočítavanie po 1 sekunde
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) async {
-      // Ak sa práve fotí/ukladá, tento tik preskočíme
       if (_isTakingPhoto) return;
 
       if (_secondsLeft > 1) {
@@ -126,23 +220,25 @@ class _ScanScreenState extends State<ScanScreen> {
         });
       } else {
         _isTakingPhoto = true;
-        final currentPhotoIndex = _photosTaken + 1;
+        final nextSessionCount = _photosTakenInSession + 1;
+        final fileIndex = _startIndexForSession + _photosTakenInSession;
 
-        await _takeAndSavePhoto(herbName, currentPhotoIndex);
+        await _takeAndSavePhoto(herbName, fileIndex);
 
         if (!mounted || !_isScanning) {
           _isTakingPhoto = false;
           return;
         }
 
+        await _loadExistingHerbs();
         await _loadPhotos();
 
-        if (currentPhotoIndex >= _targetPhotos) {
+        if (nextSessionCount >= _targetPhotosInSession) {
           _isTakingPhoto = false;
           _stopScanning(completed: true);
         } else {
           setState(() {
-            _photosTaken = currentPhotoIndex;
+            _photosTakenInSession = nextSessionCount;
             _secondsLeft = _intervalSeconds;
           });
           _isTakingPhoto = false;
@@ -151,7 +247,7 @@ class _ScanScreenState extends State<ScanScreen> {
     });
   }
 
-  // Uloženie fotky ako Herbar/Bylina1/POH1/POH1_1.jpg
+  // Uloženie fotky ako Herbar/Bylina1/POH1/POH1_6.jpg
   Future<void> _takeAndSavePhoto(String herbName, int index) async {
     if (_controller == null || !_controller!.value.isInitialized) return;
     if (_controller!.value.isTakingPicture) return;
@@ -185,7 +281,6 @@ class _ScanScreenState extends State<ScanScreen> {
     try {
       final XFile rawPhoto = await _controller!.takePicture();
       await File(rawPhoto.path).copy(oldFile.path);
-      // Vyčistí cache obrázka, aby sa v náhľade okamžite zobrazila nová fotka
       await FileImage(oldFile).evict();
       await _loadPhotos();
 
@@ -292,7 +387,7 @@ class _ScanScreenState extends State<ScanScreen> {
     setState(() {
       _isScanning = false;
       if (completed) {
-        _photosTaken = _targetPhotos;
+        _photosTakenInSession = _targetPhotosInSession;
       }
       _secondsLeft = 0;
     });
@@ -300,7 +395,9 @@ class _ScanScreenState extends State<ScanScreen> {
     if (completed && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Hotovo! Uložených $_targetPhotos fotiek pre $_selectedView.'),
+          content: Text(
+            'Hotovo! Pridaných $_targetPhotosInSession fotiek pre ${_getViewLabel(_selectedView)}.',
+          ),
           backgroundColor: Colors.green,
         ),
       );
@@ -319,8 +416,13 @@ class _ScanScreenState extends State<ScanScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final progressValue = _targetPhotosInSession > 0
+        ? _photosTakenInSession / _targetPhotosInSession
+        : 0.0;
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Nový Scan')),
+      // 1. Názov aplikácie hore v AppBare
+      appBar: AppBar(title: const Text('Byliny Scanner')),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16.0),
         child: Column(
@@ -358,31 +460,97 @@ class _ScanScreenState extends State<ScanScreen> {
                 ],
               ),
             ),
+
+            // 6. Progress indikátor pod kamerou - viditeľný IBA počas fotenia
+            if (_isScanning) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade900,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(
+                  children: [
+                    Text(
+                      'Skenujem ${_getViewLabel(_selectedView)}: $_photosTakenInSession / $_targetPhotosInSession',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.lightBlueAccent,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    LinearProgressIndicator(
+                      value: progressValue,
+                      backgroundColor: Colors.grey.shade700,
+                      color: Colors.greenAccent,
+                      minHeight: 8,
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
 
-            // Názov byliny
-            TextField(
-              controller: _herbNameController,
-              enabled: !_isScanning,
-              onChanged: (_) => _loadPhotos(),
-              decoration: const InputDecoration(
-                labelText: 'Názov byliny (priečinok)',
-                border: OutlineInputBorder(),
-              ),
+            // 7. Názov byliny s možnosťou napísať nový ALEBO vybrať z existujúcich
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _herbNameController,
+                    enabled: !_isScanning,
+                    onChanged: (_) => _loadPhotos(),
+                    decoration: const InputDecoration(
+                      labelText: 'Názov byliny (priečinok)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                PopupMenuButton<String>(
+                  enabled: !_isScanning,
+                  icon: const Icon(Icons.folder_open),
+                  tooltip: 'Vybrať existujúcu bylinu',
+                  onSelected: (selectedHerb) {
+                    _herbNameController.text = selectedHerb;
+                    _loadPhotos();
+                  },
+                  itemBuilder: (context) {
+                    if (_existingHerbs.isEmpty) {
+                      return const [
+                        PopupMenuItem<String>(
+                          enabled: false,
+                          child: Text('Zatiaľ žiadne uložené byliny'),
+                        ),
+                      ];
+                    }
+                    return _existingHerbs
+                        .map(
+                          (herb) => PopupMenuItem<String>(
+                            value: herb,
+                            child: Text(herb),
+                          ),
+                        )
+                        .toList();
+                  },
+                ),
+              ],
             ),
             const SizedBox(height: 12),
 
-            // Výber pohľadu POH1 / POH2 / POH3
+            // 3. & 4. Celé názvy všetkých pohľadov + „Pohľad zo spodu“
             DropdownButtonFormField<String>(
               initialValue: _selectedView,
               decoration: const InputDecoration(
-                labelText: 'Uhol pohľadu (POH)',
+                labelText: 'Uhol pohľadu',
                 border: OutlineInputBorder(),
               ),
               items: const [
-                DropdownMenuItem(value: 'POH1', child: Text('POH1 (Z boku)')),
-                DropdownMenuItem(value: 'POH2', child: Text('POH2 (Pod uhlom)')),
-                DropdownMenuItem(value: 'POH3', child: Text('POH3 (Zvrchu)')),
+                DropdownMenuItem(value: 'POH1', child: Text('Pohľad 1 (z boku)')),
+                DropdownMenuItem(value: 'POH2', child: Text('Pohľad zo spodu')),
+                DropdownMenuItem(value: 'POH3', child: Text('Pohľad 3 (zvrchu)')),
               ],
               onChanged: _isScanning
                   ? null
@@ -395,7 +563,7 @@ class _ScanScreenState extends State<ScanScreen> {
             ),
             const SizedBox(height: 12),
 
-            // Interval a počet fotiek vedľa seba
+            // 5. Interval a „Počet fotiek spolu“
             Row(
               children: [
                 Expanded(
@@ -416,33 +584,12 @@ class _ScanScreenState extends State<ScanScreen> {
                     enabled: !_isScanning,
                     keyboardType: TextInputType.number,
                     decoration: const InputDecoration(
-                      labelText: 'Počet fotiek',
+                      labelText: 'Počet fotiek spolu',
                       border: OutlineInputBorder(),
                     ),
                   ),
                 ),
               ],
-            ),
-            const SizedBox(height: 16),
-
-            // Stavový ukazovateľ
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.grey.shade900,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                _isScanning
-                    ? 'Skenujem $_selectedView: $_photosTaken / $_targetPhotos fotiek'
-                    : 'Pripravené ($_photosTaken / $_targetPhotos)',
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.lightBlueAccent,
-                ),
-              ),
             ),
             const SizedBox(height: 16),
 
@@ -482,12 +629,18 @@ class _ScanScreenState extends State<ScanScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Fotky v ${_getCurrentHerbName()}/$_selectedView (${_currentPhotos.length})',
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                Expanded(
+                  child: Text(
+                    'Fotky v ${_getCurrentHerbName()}/${_getViewLabel(_selectedView)} (${_currentPhotos.length})',
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
                 IconButton(
-                  onPressed: _loadPhotos,
+                  onPressed: () {
+                    _loadExistingHerbs();
+                    _loadPhotos();
+                  },
                   icon: const Icon(Icons.refresh),
                   tooltip: 'Obnoviť zoznam fotiek',
                 ),
@@ -530,7 +683,9 @@ class _ScanScreenState extends State<ScanScreen> {
                         children: [
                           Image.file(
                             file,
-                            key: ValueKey('${file.path}_${file.lastModifiedSync().millisecondsSinceEpoch}'),
+                            key: ValueKey(
+                              '${file.path}_${file.lastModifiedSync().millisecondsSinceEpoch}',
+                            ),
                             fit: BoxFit.cover,
                           ),
                           Positioned(
@@ -554,6 +709,18 @@ class _ScanScreenState extends State<ScanScreen> {
                   );
                 },
               ),
+
+            const SizedBox(height: 16),
+
+            // 8. Tlačidlo na otvorenie priečinka v aplikácii Súbory (Files)
+            OutlinedButton.icon(
+              onPressed: _openInFilesApp,
+              icon: const Icon(Icons.folder),
+              label: const Text('Otvoriť v Súboroch (Files)'),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+              ),
+            ),
           ],
         ),
       ),
