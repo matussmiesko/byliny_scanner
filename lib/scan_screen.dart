@@ -30,10 +30,14 @@ class _ScanScreenState extends State<ScanScreen> {
   int _targetPhotos = 5;
   int _intervalSeconds = 10;
 
+  // Zoznam odfotených fotiek pre aktuálnu bylinu a pohľad
+  List<File> _currentPhotos = [];
+
   @override
   void initState() {
     super.initState();
     _initCamera();
+    _loadPhotos();
   }
 
   Future<void> _initCamera() async {
@@ -53,13 +57,50 @@ class _ScanScreenState extends State<ScanScreen> {
     });
   }
 
+  String _getCurrentHerbName() {
+    return _herbNameController.text.trim().isEmpty
+        ? 'Bylina1'
+        : _herbNameController.text.trim();
+  }
+
+  // Načítanie existujúcich fotiek z priečinka Herbar/<Bylina>/<POH>/
+  Future<void> _loadPhotos() async {
+    final herbName = _getCurrentHerbName();
+    final appDir = await getApplicationDocumentsDirectory();
+    final viewDir = Directory('${appDir.path}/Herbar/$herbName/$_selectedView');
+
+    if (!await viewDir.exists()) {
+      if (!mounted) return;
+      setState(() {
+        _currentPhotos = [];
+      });
+      return;
+    }
+
+    final files = viewDir
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.toLowerCase().endsWith('.jpg'))
+        .toList();
+
+    // Zoradenie podľa čísla za podčiarkovníkom (POH1_1, POH1_2, ...)
+    files.sort((a, b) {
+      final numA = int.tryParse(a.path.split('_').last.replaceAll('.jpg', '')) ?? 0;
+      final numB = int.tryParse(b.path.split('_').last.replaceAll('.jpg', '')) ?? 0;
+      return numA.compareTo(numB);
+    });
+
+    if (!mounted) return;
+    setState(() {
+      _currentPhotos = files;
+    });
+  }
+
   // Spustenie automatického skenovania v intervale
   void _startScanning() {
     if (!_isCameraReady || _isScanning) return;
 
-    final herbName = _herbNameController.text.trim().isEmpty
-        ? 'Bylina1'
-        : _herbNameController.text.trim();
+    final herbName = _getCurrentHerbName();
     _intervalSeconds = int.tryParse(_intervalController.text) ?? 10;
     _targetPhotos = int.tryParse(_countController.text) ?? 5;
 
@@ -94,6 +135,8 @@ class _ScanScreenState extends State<ScanScreen> {
           return;
         }
 
+        await _loadPhotos();
+
         if (currentPhotoIndex >= _targetPhotos) {
           _isTakingPhoto = false;
           _stopScanning(completed: true);
@@ -108,7 +151,7 @@ class _ScanScreenState extends State<ScanScreen> {
     });
   }
 
-  // Uloženie fotky ako Herbar/Bylina1/POH1_1.jpg
+  // Uloženie fotky ako Herbar/Bylina1/POH1/POH1_1.jpg
   Future<void> _takeAndSavePhoto(String herbName, int index) async {
     if (_controller == null || !_controller!.value.isInitialized) return;
     if (_controller!.value.isTakingPicture) return;
@@ -116,7 +159,7 @@ class _ScanScreenState extends State<ScanScreen> {
     try {
       final XFile rawPhoto = await _controller!.takePicture();
       final appDir = await getApplicationDocumentsDirectory();
-      final herbDir = Directory('${appDir.path}/Herbar/$herbName');
+      final herbDir = Directory('${appDir.path}/Herbar/$herbName/$_selectedView');
 
       if (!await herbDir.exists()) {
         await herbDir.create(recursive: true);
@@ -128,6 +171,118 @@ class _ScanScreenState extends State<ScanScreen> {
     } catch (e) {
       debugPrint('Chyba pri ukladaní fotky: $e');
     }
+  }
+
+  // Prefotenie a nahradenie jednej konkrétnej fotky
+  Future<void> _retakeSinglePhoto(File oldFile) async {
+    if (!_isCameraReady || _controller == null || !_controller!.value.isInitialized) return;
+    if (_isScanning || _isTakingPhoto || _controller!.value.isTakingPicture) return;
+
+    setState(() {
+      _isTakingPhoto = true;
+    });
+
+    try {
+      final XFile rawPhoto = await _controller!.takePicture();
+      await File(rawPhoto.path).copy(oldFile.path);
+      // Vyčistí cache obrázka, aby sa v náhľade okamžite zobrazila nová fotka
+      await FileImage(oldFile).evict();
+      await _loadPhotos();
+
+      if (mounted) {
+        final fileName = oldFile.path.split('/').last;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Fotka $fileName bola nahradená novou.'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('Chyba pri nahrádzaní fotky: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isTakingPhoto = false;
+        });
+      }
+    }
+  }
+
+  // Vymazanie jednej konkrétnej fotky
+  Future<void> _deleteSinglePhoto(File file) async {
+    try {
+      if (await file.exists()) {
+        await file.delete();
+      }
+      await FileImage(file).evict();
+      await _loadPhotos();
+
+      if (mounted) {
+        final fileName = file.path.split('/').last;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Fotka $fileName bola vymazaná.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('Chyba pri mazaní fotky: $e');
+    }
+  }
+
+  // Zobrazenie detailu fotky s možnosťami Vymazať / Prefotiť
+  void _showPhotoDialog(File file) {
+    final fileName = file.path.split('/').last;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(fileName),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.file(
+                file,
+                key: ValueKey('${file.path}_${DateTime.now().millisecondsSinceEpoch}'),
+                fit: BoxFit.contain,
+                height: 300,
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Chceš túto fotku vymazať alebo ju rovno nahradiť novým záberom z kamery?',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Zavrieť'),
+          ),
+          TextButton.icon(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _deleteSinglePhoto(file);
+            },
+            icon: const Icon(Icons.delete, color: Colors.red),
+            label: const Text('Vymazať', style: TextStyle(color: Colors.red)),
+          ),
+          ElevatedButton.icon(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _retakeSinglePhoto(file);
+            },
+            icon: const Icon(Icons.camera_alt),
+            label: const Text('Prefotiť'),
+          ),
+        ],
+      ),
+    );
   }
 
   // Zastavenie / Cancel skenovania
@@ -187,7 +342,7 @@ class _ScanScreenState extends State<ScanScreen> {
                     SizedBox.expand(child: CameraPreview(_controller!))
                   else
                     const Text('Načítavam kameru...', style: TextStyle(color: Colors.grey)),
-                  if (_isScanning)
+                  if (_isScanning || _isTakingPhoto)
                     Container(
                       color: Colors.black45,
                       alignment: Alignment.center,
@@ -209,6 +364,7 @@ class _ScanScreenState extends State<ScanScreen> {
             TextField(
               controller: _herbNameController,
               enabled: !_isScanning,
+              onChanged: (_) => _loadPhotos(),
               decoration: const InputDecoration(
                 labelText: 'Názov byliny (priečinok)',
                 border: OutlineInputBorder(),
@@ -231,7 +387,10 @@ class _ScanScreenState extends State<ScanScreen> {
               onChanged: _isScanning
                   ? null
                   : (val) {
-                      if (val != null) setState(() => _selectedView = val);
+                      if (val != null) {
+                        setState(() => _selectedView = val);
+                        _loadPhotos();
+                      }
                     },
             ),
             const SizedBox(height: 12),
@@ -317,6 +476,84 @@ class _ScanScreenState extends State<ScanScreen> {
                 ),
               ],
             ),
+            const SizedBox(height: 24),
+
+            // Galéria odfotených fotiek pre aktuálnu bylinu a pohľad
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Fotky v ${_getCurrentHerbName()}/$_selectedView (${_currentPhotos.length})',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                IconButton(
+                  onPressed: _loadPhotos,
+                  icon: const Icon(Icons.refresh),
+                  tooltip: 'Obnoviť zoznam fotiek',
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+
+            if (_currentPhotos.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.grey.shade800),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Text(
+                  'Zatiaľ tu nie sú žiadne fotky pre tento pohľad.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.grey),
+                ),
+              )
+            else
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 3,
+                  crossAxisSpacing: 8,
+                  mainAxisSpacing: 8,
+                ),
+                itemCount: _currentPhotos.length,
+                itemBuilder: (context, index) {
+                  final file = _currentPhotos[index];
+                  final fileName = file.path.split('/').last;
+                  return GestureDetector(
+                    onTap: _isScanning ? null : () => _showPhotoDialog(file),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Image.file(
+                            file,
+                            key: ValueKey('${file.path}_${file.lastModifiedSync().millisecondsSinceEpoch}'),
+                            fit: BoxFit.cover,
+                          ),
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: Container(
+                              color: Colors.black54,
+                              padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 4),
+                              child: Text(
+                                fileName,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.white, fontSize: 10),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
           ],
         ),
       ),
