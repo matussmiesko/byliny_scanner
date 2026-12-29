@@ -74,7 +74,7 @@ class _ScanScreenState extends State<ScanScreen> {
       case 'POH1':
         return 'Pohľad 1 (z boku)';
       case 'POH2':
-        return 'Pohľad zo spodu';
+        return 'Pohľad 2 (zo spodu)';
       case 'POH3':
         return 'Pohľad 3 (zvrchu)';
       default:
@@ -108,11 +108,11 @@ class _ScanScreenState extends State<ScanScreen> {
     });
   }
 
-  // Načítanie existujúcich fotiek z priečinka Herbar/<Bylina>/<POH>/
+  // Načítanie existujúcich fotiek z priečinka Herbar/<Bylina>/<Pohľad>/
   Future<void> _loadPhotos() async {
     final herbName = _getCurrentHerbName();
     final appDir = await getApplicationDocumentsDirectory();
-    final viewDir = Directory('${appDir.path}/Herbar/$herbName/$_selectedView');
+    final viewDir = Directory('${appDir.path}/Herbar/$herbName/${_getViewLabel(_selectedView)}');
 
     if (!await viewDir.exists()) {
       if (!mounted) return;
@@ -144,7 +144,7 @@ class _ScanScreenState extends State<ScanScreen> {
   // Zistenie ďalšieho voľného čísla fotky (append, nie prepisovanie)
   Future<int> _getNextPhotoIndex(String herbName) async {
     final appDir = await getApplicationDocumentsDirectory();
-    final viewDir = Directory('${appDir.path}/Herbar/$herbName/$_selectedView');
+    final viewDir = Directory('${appDir.path}/Herbar/$herbName/${_getViewLabel(_selectedView)}');
 
     if (!await viewDir.exists()) return 1;
 
@@ -169,7 +169,7 @@ class _ScanScreenState extends State<ScanScreen> {
   Future<void> _openInFilesApp() async {
     final herbName = _getCurrentHerbName();
     final appDir = await getApplicationDocumentsDirectory();
-    final targetDir = Directory('${appDir.path}/Herbar/$herbName/$_selectedView');
+    final targetDir = Directory('${appDir.path}/Herbar/$herbName/${_getViewLabel(_selectedView)}');
 
     if (!await targetDir.exists()) {
       await targetDir.create(recursive: true);
@@ -247,7 +247,7 @@ class _ScanScreenState extends State<ScanScreen> {
     });
   }
 
-  // Uloženie fotky ako Herbar/Bylina1/POH1/POH1_6.jpg
+  // Uloženie fotky ako Herbar/Bylina1/Pohľad 1 (z boku)/POH1_6.jpg
   Future<void> _takeAndSavePhoto(String herbName, int index) async {
     if (_controller == null || !_controller!.value.isInitialized) return;
     if (_controller!.value.isTakingPicture) return;
@@ -255,7 +255,7 @@ class _ScanScreenState extends State<ScanScreen> {
     try {
       final XFile rawPhoto = await _controller!.takePicture();
       final appDir = await getApplicationDocumentsDirectory();
-      final herbDir = Directory('${appDir.path}/Herbar/$herbName/$_selectedView');
+      final herbDir = Directory('${appDir.path}/Herbar/$herbName/${_getViewLabel(_selectedView)}');
 
       if (!await herbDir.exists()) {
         await herbDir.create(recursive: true);
@@ -540,7 +540,7 @@ class _ScanScreenState extends State<ScanScreen> {
             ),
             const SizedBox(height: 12),
 
-            // 3. & 4. Celé názvy všetkých pohľadov + „Pohľad zo spodu“
+            // 3. & 4. Celé názvy všetkých pohľadov + „Pohľad 2 (zo spodu)“
             DropdownButtonFormField<String>(
               initialValue: _selectedView,
               decoration: const InputDecoration(
@@ -549,7 +549,7 @@ class _ScanScreenState extends State<ScanScreen> {
               ),
               items: const [
                 DropdownMenuItem(value: 'POH1', child: Text('Pohľad 1 (z boku)')),
-                DropdownMenuItem(value: 'POH2', child: Text('Pohľad zo spodu')),
+                DropdownMenuItem(value: 'POH2', child: Text('Pohľad 2 (zo spodu)')),
                 DropdownMenuItem(value: 'POH3', child: Text('Pohľad 3 (zvrchu)')),
               ],
               onChanged: _isScanning
