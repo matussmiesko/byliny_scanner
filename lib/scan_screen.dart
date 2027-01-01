@@ -493,7 +493,7 @@ class _ScanScreenState extends State<ScanScreen> {
               child: Opacity(
                 opacity: 0.08,
                 child: Image.asset(
-                  'assets/logo_dark.jpg',
+                  'assets/logo_dark.jpg.jpeg',
                   fit: BoxFit.contain,
                   errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                 ),
