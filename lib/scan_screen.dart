@@ -2,8 +2,23 @@ import 'dart:async';
 import 'dart:io';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+import 'package:googleapis/drive/v3.dart' as drive;
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+class GoogleAuthClient extends http.BaseClient {
+  final Map<String, String> _headers;
+  final http.Client _client = http.Client();
+
+  GoogleAuthClient(this._headers);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    return _client.send(request..headers.addAll(_headers));
+  }
+}
 
 class ScanScreen extends StatefulWidget {
   const ScanScreen({super.key});
@@ -16,6 +31,12 @@ class _ScanScreenState extends State<ScanScreen> {
   // Univerzálny preset zhodný s Pybricks kódom pre LEGO scanner
   static const int _presetIntervalSeconds = 5;
   static const int _presetPhotosCount = 24;
+
+  // Google Sign-In pre Drive
+  final GoogleSignIn _googleSignIn = GoogleSignIn(
+    scopes: [drive.DriveApi.driveFileScope],
+  );
+  bool _isUploadingToDrive = false;
 
   CameraController? _controller;
   bool _isCameraReady = false;
@@ -199,6 +220,108 @@ class _ScanScreenState extends State<ScanScreen> {
       if (parsed > maxIndex) maxIndex = parsed;
     }
     return maxIndex + 1;
+  }
+
+  Future<String> _getOrCreateFolder(
+    drive.DriveApi driveApi,
+    String name, {
+    String? parentId,
+  }) async {
+    final query = parentId == null
+        ? "mimeType = 'application/vnd.google-apps.folder' and name = '$name' and trashed = false"
+        : "mimeType = 'application/vnd.google-apps.folder' and name = '$name' and '$parentId' in parents and trashed = false";
+    final result = await driveApi.files.list(q: query, spaces: 'drive', $fields: 'files(id, name)');
+    if (result.files != null && result.files!.isNotEmpty) {
+      return result.files!.first.id!;
+    }
+    final folder = drive.File()
+      ..name = name
+      ..mimeType = 'application/vnd.google-apps.folder';
+    if (parentId != null) {
+      folder.parents = [parentId];
+    }
+    final created = await driveApi.files.create(folder, $fields: 'id');
+    return created.id!;
+  }
+
+  Future<void> _uploadCurrentPhotosToDrive() async {
+    if (_isUploadingToDrive) return;
+    if (_currentPhotos.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_isEnglish
+              ? 'No photos to upload in this view.'
+              : 'V tomto pohľade nie sú žiadne fotky na nahratie.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isUploadingToDrive = true);
+
+    try {
+      final account = await _googleSignIn.signInSilently() ?? await _googleSignIn.signIn();
+      if (account == null) {
+        setState(() => _isUploadingToDrive = false);
+        return;
+      }
+
+      final authHeaders = await account.authHeaders;
+      final client = GoogleAuthClient(authHeaders);
+      final driveApi = drive.DriveApi(client);
+
+      final herbName = _getCurrentHerbName();
+      final viewFolderName = _getFolderLabel(_selectedView);
+
+      final rootId = await _getOrCreateFolder(driveApi, 'Flora 360°');
+      final herbId = await _getOrCreateFolder(driveApi, herbName, parentId: rootId);
+      final viewId = await _getOrCreateFolder(driveApi, viewFolderName, parentId: herbId);
+
+      // Zistíme už nahrané súbory, aby sme ich neduplikovali
+      final existing = await driveApi.files.list(
+        q: "'$viewId' in parents and trashed = false",
+        $fields: 'files(name)',
+      );
+      final existingNames = (existing.files ?? []).map((f) => f.name).toSet();
+
+      int uploadedCount = 0;
+      for (final file in _currentPhotos) {
+        final fileName = file.path.split('/').last;
+        if (existingNames.contains(fileName)) continue;
+
+        final driveFile = drive.File()
+          ..name = fileName
+          ..parents = [viewId];
+        final media = drive.Media(file.openRead(), await file.length());
+        await driveApi.files.create(driveFile, uploadMedia: media);
+        uploadedCount++;
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_isEnglish
+                ? 'Uploaded $uploadedCount new photo(s) to Google Drive!'
+                : 'Nahraných $uploadedCount nových fotiek na Google Drive!'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_isEnglish
+                ? 'Drive upload error: $e'
+                : 'Chyba pri nahrávaní na Drive: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isUploadingToDrive = false);
+    }
   }
 
   Future<void> _openInFilesApp() async {
@@ -808,6 +931,31 @@ class _ScanScreenState extends State<ScanScreen> {
                   ),
 
                 const SizedBox(height: 16),
+
+                ElevatedButton.icon(
+                  onPressed: (_isScanning || _isUploadingToDrive)
+                      ? null
+                      : _uploadCurrentPhotosToDrive,
+                  icon: _isUploadingToDrive
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.cloud_upload),
+                  label: Text(
+                    _isUploadingToDrive
+                        ? (_isEnglish ? 'Uploading...' : 'Nahrávam...')
+                        : (_isEnglish ? 'Upload to Google Drive' : 'Nahrať na Google Drive'),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1A73E8),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                ),
+
+                const SizedBox(height: 10),
 
                 OutlinedButton.icon(
                   onPressed: _openInFilesApp,
