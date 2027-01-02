@@ -67,5 +67,18 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>GIDClientID</key>
+	<string>237009817399-gmuvss4f8224a92eu8m16mu67qurn515.apps.googleusercontent.com</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.237009817399-gmuvss4f8224a92eu8m16mu67qurn515</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>
