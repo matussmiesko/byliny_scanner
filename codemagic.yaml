@@ -23,7 +23,7 @@ workflows:
             -derivedDataPath build/ios \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNIDENTITY="" \
             DEVELOPMENT_TEAM=""
       - name: Package IPA
         script: |
@@ -32,3 +32,20 @@ workflows:
           zip -r flora_360.ipa Payload
     artifacts:
       - flora_360.ipa
+
+  android-apk-workflow:
+    name: Android APK Build
+    max_build_duration: 60
+    environment:
+      flutter: stable
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Generate app icons
+        script: dart run flutter_launcher_icons
+      - name: Build Android APK
+        script: flutter build apk --release
+      - name: Print SHA-1 fingerprint
+        script: keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep SHA1
+    artifacts:
+      - build/app/outputs/flutter-apk/*.apk
