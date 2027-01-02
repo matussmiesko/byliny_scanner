@@ -13,6 +13,10 @@ class ScanScreen extends StatefulWidget {
 }
 
 class _ScanScreenState extends State<ScanScreen> {
+  // Univerzálny preset zhodný s Pybricks kódom pre LEGO scanner
+  static const int _presetIntervalSeconds = 5;
+  static const int _presetPhotosCount = 24;
+
   CameraController? _controller;
   bool _isCameraReady = false;
 
@@ -28,8 +32,6 @@ class _ScanScreenState extends State<ScanScreen> {
   // Nastavenia
   final TextEditingController _herbNameController = TextEditingController(text: 'Bylina1');
   final TextEditingController _delayController = TextEditingController(text: '10');
-  final TextEditingController _intervalController = TextEditingController(text: '5');
-  final TextEditingController _countController = TextEditingController(text: '5');
   String _selectedView = 'POH1';
 
   // Zoznam existujúcich priečinkov bylín
@@ -42,9 +44,7 @@ class _ScanScreenState extends State<ScanScreen> {
   bool _isTakingPhoto = false;
   int _secondsLeft = 0;
   int _photosTakenInSession = 0;
-  int _targetPhotosInSession = 5;
   int _startIndexForSession = 1;
-  int _intervalSeconds = 5;
 
   // Zoznam odfotených fotiek pre aktuálnu bylinu a pohľad
   List<File> _currentPhotos = [];
@@ -120,7 +120,6 @@ class _ScanScreenState extends State<ScanScreen> {
   }
 
   String _getFolderLabel(String code) {
-    // Názvy priečinkov vo Files zostávajú konzistentné
     switch (code) {
       case 'POH1':
         return 'Pohľad 1 (z boku)';
@@ -231,12 +230,6 @@ class _ScanScreenState extends State<ScanScreen> {
 
     final herbName = _getCurrentHerbName();
     final initialDelay = int.tryParse(_delayController.text) ?? 10;
-    _intervalSeconds = int.tryParse(_intervalController.text) ?? 5;
-    _targetPhotosInSession = int.tryParse(_countController.text) ?? 5;
-
-    if (_intervalSeconds < 1) _intervalSeconds = 1;
-    if (_targetPhotosInSession < 1) _targetPhotosInSession = 1;
-
     _startIndexForSession = await _getNextPhotoIndex(herbName);
 
     _timer?.cancel();
@@ -246,7 +239,7 @@ class _ScanScreenState extends State<ScanScreen> {
       _isInitialDelay = initialDelay > 0;
       _isTakingPhoto = false;
       _photosTakenInSession = 0;
-      _secondsLeft = initialDelay > 0 ? initialDelay : _intervalSeconds;
+      _secondsLeft = initialDelay > 0 ? initialDelay : _presetIntervalSeconds;
     });
 
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) async {
@@ -258,7 +251,7 @@ class _ScanScreenState extends State<ScanScreen> {
         if (_isInitialDelay) {
           setState(() {
             _isInitialDelay = false;
-            _secondsLeft = _intervalSeconds;
+            _secondsLeft = _presetIntervalSeconds;
           });
           return;
         }
@@ -277,13 +270,13 @@ class _ScanScreenState extends State<ScanScreen> {
         await _loadExistingHerbs();
         await _loadPhotos();
 
-        if (nextSessionCount >= _targetPhotosInSession) {
+        if (nextSessionCount >= _presetPhotosCount) {
           _isTakingPhoto = false;
           _stopScanning(completed: true);
         } else {
           setState(() {
             _photosTakenInSession = nextSessionCount;
-            _secondsLeft = _intervalSeconds;
+            _secondsLeft = _presetIntervalSeconds;
           });
           _isTakingPhoto = false;
         }
@@ -424,7 +417,7 @@ class _ScanScreenState extends State<ScanScreen> {
     setState(() {
       _isScanning = false;
       _isInitialDelay = false;
-      if (completed) _photosTakenInSession = _targetPhotosInSession;
+      if (completed) _photosTakenInSession = _presetPhotosCount;
       _secondsLeft = 0;
     });
 
@@ -432,8 +425,8 @@ class _ScanScreenState extends State<ScanScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(_isEnglish
-              ? 'Done! Added $_targetPhotosInSession photos for ${_getViewLabel(_selectedView)}.'
-              : 'Hotovo! Pridaných $_targetPhotosInSession fotiek pre ${_getViewLabel(_selectedView)}.'),
+              ? 'Done! Added $_presetPhotosCount photos for ${_getViewLabel(_selectedView)}.'
+              : 'Hotovo! Pridaných $_presetPhotosCount fotiek pre ${_getViewLabel(_selectedView)}.'),
           backgroundColor: Colors.green,
         ),
       );
@@ -446,16 +439,12 @@ class _ScanScreenState extends State<ScanScreen> {
     _controller?.dispose();
     _herbNameController.dispose();
     _delayController.dispose();
-    _intervalController.dispose();
-    _countController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final progressValue = _targetPhotosInSession > 0
-        ? _photosTakenInSession / _targetPhotosInSession
-        : 0.0;
+    final progressValue = _photosTakenInSession / _presetPhotosCount;
 
     return Scaffold(
       appBar: AppBar(
@@ -480,7 +469,6 @@ class _ScanScreenState extends State<ScanScreen> {
       ),
       body: Stack(
         children: [
-          // Jemná rastlinná tematika na pozadí s tvojím logom
           Positioned.fill(
             child: Container(
               decoration: const BoxDecoration(
@@ -506,7 +494,6 @@ class _ScanScreenState extends State<ScanScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Náhľad kamery + pinch-to-zoom + orezávací rámček na rastlinu
                 GestureDetector(
                   onScaleStart: (_) => _baseZoom = _currentZoom,
                   onScaleUpdate: (details) {
@@ -532,7 +519,6 @@ class _ScanScreenState extends State<ScanScreen> {
                             _isEnglish ? 'Loading camera...' : 'Načítavam kameru...',
                             style: const TextStyle(color: Colors.grey),
                           ),
-                        // Vizuálny orezávací rámček na rastlinu
                         IgnorePointer(
                           child: Container(
                             width: 190,
@@ -574,7 +560,6 @@ class _ScanScreenState extends State<ScanScreen> {
                   ),
                 ),
 
-                // Zoom slider pod kamerou
                 if (_isCameraReady && _maxZoom > _minZoom) ...[
                   const SizedBox(height: 8),
                   Row(
@@ -599,7 +584,6 @@ class _ScanScreenState extends State<ScanScreen> {
                   ),
                 ],
 
-                // Progress indikátor pod kamerou - viditeľný IBA počas fotenia
                 if (_isScanning) ...[
                   const SizedBox(height: 8),
                   Container(
@@ -615,7 +599,7 @@ class _ScanScreenState extends State<ScanScreen> {
                               ? (_isEnglish
                                   ? 'Starting in $_secondsLeft s...'
                                   : 'Štartujem o $_secondsLeft s...')
-                              : '${_isEnglish ? "Scanning" : "Skenujem"} ${_getViewLabel(_selectedView)}: $_photosTakenInSession / $_targetPhotosInSession',
+                              : '${_isEnglish ? "Scanning" : "Skenujem"} ${_getViewLabel(_selectedView)}: $_photosTakenInSession / $_presetPhotosCount',
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                             fontSize: 15,
@@ -636,7 +620,6 @@ class _ScanScreenState extends State<ScanScreen> {
                 ],
                 const SizedBox(height: 16),
 
-                // Názov byliny s výberom z existujúcich priečinkov
                 Row(
                   children: [
                     Expanded(
@@ -681,7 +664,6 @@ class _ScanScreenState extends State<ScanScreen> {
                 ),
                 const SizedBox(height: 12),
 
-                // Výber pohľadu
                 DropdownButtonFormField<String>(
                   initialValue: _selectedView,
                   decoration: InputDecoration(
@@ -704,49 +686,20 @@ class _ScanScreenState extends State<ScanScreen> {
                 ),
                 const SizedBox(height: 12),
 
-                // Štartovací delay, Interval a Počet fotiek spolu
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _delayController,
-                        enabled: !_isScanning,
-                        keyboardType: TextInputType.number,
-                        decoration: InputDecoration(
-                          labelText: _isEnglish ? 'Start delay (s)' : 'Delay (sek)',
-                          border: const OutlineInputBorder(),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: _intervalController,
-                        enabled: !_isScanning,
-                        keyboardType: TextInputType.number,
-                        decoration: InputDecoration(
-                          labelText: _isEnglish ? 'Interval (s)' : 'Interval (sek)',
-                          border: const OutlineInputBorder(),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: _countController,
-                        enabled: !_isScanning,
-                        keyboardType: TextInputType.number,
-                        decoration: InputDecoration(
-                          labelText: _isEnglish ? 'Total photos' : 'Počet fotiek spolu',
-                          border: const OutlineInputBorder(),
-                        ),
-                      ),
-                    ),
-                  ],
+                TextField(
+                  controller: _delayController,
+                  enabled: !_isScanning,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: _isEnglish ? 'Start delay (s)' : 'Štartovací delay (sek)',
+                    helperText: _isEnglish
+                        ? 'Auto preset: $_presetPhotosCount photos • ${_presetIntervalSeconds}s interval'
+                        : 'Automatický preset: $_presetPhotosCount fotiek • interval ${_presetIntervalSeconds}s',
+                    border: const OutlineInputBorder(),
+                  ),
                 ),
                 const SizedBox(height: 16),
 
-                // Jedno veľké tlačidlo START / CANCEL
                 SizedBox(
                   height: 58,
                   child: ElevatedButton.icon(
@@ -768,7 +721,6 @@ class _ScanScreenState extends State<ScanScreen> {
                 ),
                 const SizedBox(height: 24),
 
-                // Galéria odfotených fotiek
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -857,7 +809,6 @@ class _ScanScreenState extends State<ScanScreen> {
 
                 const SizedBox(height: 16),
 
-                // Tlačidlo na otvorenie priečinka v aplikácii Súbory (Files)
                 OutlinedButton.icon(
                   onPressed: _openInFilesApp,
                   icon: const Icon(Icons.folder),
